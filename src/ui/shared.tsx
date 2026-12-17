@@ -16,6 +16,7 @@ export const TONES = {
   working: "text-[oklch(0.62_0.14_245)]",
   blocked: "text-[oklch(0.62_0.03_250)]",
   idle: "text-muted-foreground",
+  healthy: "text-[oklch(0.62_0.14_150)]",
 };
 
 type GlyphShape = { label: string; tone: string; drawing: ReactNode };
@@ -33,6 +34,11 @@ const GLYPHS: Record<string, GlyphShape> = {
   in_progress: { label: "In progress", tone: TONES.working, drawing: <path d="M8 1.8a6.2 6.2 0 1 0 6.2 6.2" /> },
   in_review: { label: "In review", tone: TONES.review, drawing: <>{RING}{DOT}</> },
   blocked: { label: "Blocked", tone: TONES.blocked, drawing: <>{RING}<path d="M5.2 8h5.6" /></> },
+  failing: { label: "Failing", tone: TONES.stuck, drawing: <>{RING}<path d="M6 6l4 4M10 6l-4 4" /></> },
+  running: { label: "Running", tone: TONES.working, drawing: <path d="M8 1.8a6.2 6.2 0 1 0 6.2 6.2" /> },
+  healthy: { label: "Healthy", tone: TONES.healthy, drawing: <>{RING}<path d="M5.5 8.2l1.7 1.7 3.3-3.6" /></> },
+  never_run: { label: "Never run", tone: TONES.idle, drawing: <circle cx="8" cy="8" r="6.2" strokeDasharray="2.4 2.4" /> },
+  paused: { label: "Paused", tone: TONES.idle, drawing: <>{RING}<path d="M6.8 5.8v4.4M9.2 5.8v4.4" /></> },
 };
 
 export function Glyph({ name, className }: { name: string; className?: string }) {
@@ -92,6 +98,19 @@ export function ItemRow({ item, note, selection, current, onOpen }: { item: Item
         </span>
       </button>
     </li>
+  );
+}
+
+export function FilterChip({ pressed, onClick, children }: { pressed: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      className={cn("shrink-0 cursor-pointer rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground hover:text-foreground", pressed && "border-transparent bg-secondary font-medium text-foreground")}
+      onClick={onClick}
+    >
+      {children}
+    </button>
   );
 }
 
@@ -223,7 +242,15 @@ export function slackUrl(url: string | null): string | null {
 }
 
 export function shortAge(iso: string): string {
-  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000));
+  return shortDuration(Date.now() - Date.parse(iso));
+}
+
+export function shortUntil(iso: string): string {
+  return shortDuration(Date.parse(iso) - Date.now());
+}
+
+function shortDuration(milliseconds: number): string {
+  const minutes = Math.max(0, Math.round(milliseconds / 60_000));
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.round(minutes / 60);
   return hours < 24 ? `${hours}h` : `${Math.round(hours / 24)}d`;

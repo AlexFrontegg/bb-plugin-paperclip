@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { OPEN_STATUSES, type InboxEntry, type IssueRow, type PaperclipClient } from "./paperclip";
+import { OPEN_STATUSES, type InboxEntry, type IssueRow, type PaperclipClient, type RoutineEntry } from "./paperclip";
 import { DASHBOARD_CHANGED } from "./events";
 import type { LinkEntries } from "./links";
 import { snapshotParents } from "./routing";
@@ -18,6 +18,8 @@ export type TaskView = {
   title: string;
   status: string;
   parentId: string | null;
+  assigneeAgentId: string | null;
+  assigneeUserId: string | null;
   lastActivityAt: string;
   stuck: StuckReason | null;
   covered: boolean;
@@ -28,8 +30,9 @@ export type TaskView = {
 
 /** An external root is a task you assigned to a thread that is outside the task trees you started. */
 export type TrackedRoot = { root: TaskView; slackUrl: string | null; descendants: TaskView[]; external?: boolean };
-export type TasksSnapshot = { roots: TrackedRoot[] };
+export type TasksSnapshot = { roots: TrackedRoot[]; agentNames?: Record<string, string> };
 export type InboxSnapshot = { entries: InboxEntry[] };
+export type RoutinesSnapshot = { routines: RoutineEntry[] };
 
 const INTERRUPTIONS_SHOWN_IN_INBOX = new Set(["question", "approval"]);
 
@@ -66,6 +69,8 @@ function toTaskView(row: IssueRow): TaskView {
     title: row.title,
     status: row.status,
     parentId: row.parentId,
+    assigneeAgentId: row.assigneeAgentId ?? null,
+    assigneeUserId: row.assigneeUserId ?? null,
     lastActivityAt: row.lastActivityAt ?? row.updatedAt,
     stuck: stuckReason(row),
     covered: row.blockerAttention?.state === "covered" || row.reviewAttention?.state === "covered",
@@ -174,6 +179,16 @@ export function createSync(bb: BbPluginApi, store: Store, getClient: () => Paper
     }
   }
 
+  /** A failed lookup keeps the names of the last scan, so it never fails the task sync. */
+  async function agentNames(client: PaperclipClient, previous: TasksSnapshot | undefined): Promise<Record<string, string>> {
+    try {
+      return await client.agentNames();
+    } catch (error) {
+      bb.log.warn(`reading agent names failed: ${errorMessage(error)}`);
+      return previous?.agentNames ?? {};
+    }
+  }
+
   async function refreshTasks(client: PaperclipClient, discoverRoots: boolean): Promise<void> {
     currentUserId ??= await client.currentUserId();
     const userId = currentUserId;
@@ -212,6 +227,7 @@ export function createSync(bb: BbPluginApi, store: Store, getClient: () => Paper
     const roots = fetchedRoots.filter((tracked) => !nestedIds.has(tracked.root.id));
     roots.sort((left, right) => right.root.lastActivityAt.localeCompare(left.root.lastActivityAt));
     collapseBlockedChains(roots);
+    const names = await agentNames(client, previous?.payload);
 
     const stuckTasks = roots.flatMap((tracked) => [tracked.root, ...tracked.descendants]).filter((task) => task.stuck !== null);
     const fingerprints = new Map(stuckTasks.map((task) => [`stuck:${task.id}`, task.stuck!.kind]));
@@ -219,13 +235,27 @@ export function createSync(bb: BbPluginApi, store: Store, getClient: () => Paper
       !hooks.queueDeliveries()
         ? []
         : stuckTasks.filter((task) => keys.includes(`stuck:${task.id}`)).map((task) => ({ kind: "stuck", issueId: task.id, payload: task }));
-    const changedKeys = new Set(store.commitScan<TasksSnapshot>("tasks", { roots }, "stuck", fingerprints, deliveriesFor));
+    const changedKeys = new Set(store.commitScan<TasksSnapshot>("tasks", { roots, agentNames: names }, "stuck", fingerprints, deliveriesFor));
     hooks.onCommitted();
     const newlyStuck = stuckTasks.filter((task) => changedKeys.has(`stuck:${task.id}`));
     if (newlyStuck.length === 1) {
       await notify(`${newlyStuck[0].identifier} is stuck`, newlyStuck[0].stuck!.text);
     } else if (newlyStuck.length > 1) {
       await notify(`Paperclip: ${newlyStuck.length} tasks are stuck`, newlyStuck.map((task) => task.identifier).slice(0, 8).join(", "));
+    }
+  }
+
+  async function refreshRoutines(client: PaperclipClient): Promise<void> {
+    currentUserId ??= await client.currentUserId();
+    const routines = await client.routinesOf(currentUserId);
+    const failing = routines.filter((routine) => routine.lastRun?.status === "failed");
+    const fingerprints = new Map(failing.map((routine) => [`routine_failed:${routine.id}`, routine.lastRun!.id]));
+    const changedKeys = new Set(store.commitScan<RoutinesSnapshot>("routines", { routines }, "routine_failed", fingerprints, () => []));
+    const newlyFailed = failing.filter((routine) => changedKeys.has(`routine_failed:${routine.id}`));
+    if (newlyFailed.length === 1) {
+      await notify(`Routine failed: ${newlyFailed[0].title}`, newlyFailed[0].lastRun!.failureReason ?? "The last run failed");
+    } else if (newlyFailed.length > 1) {
+      await notify(`Paperclip: ${newlyFailed.length} routines failed`, newlyFailed.map((routine) => routine.title).slice(0, 4).join(", "));
     }
   }
 
@@ -245,6 +275,7 @@ export function createSync(bb: BbPluginApi, store: Store, getClient: () => Paper
       store.recordAttempt(source);
       try {
         if (source === "inbox") await refreshInbox(client);
+        else if (source === "routines") await refreshRoutines(client);
         else await refreshTasks(client, options.discoverRoots === true);
         failures.delete(source);
       } catch (error) {
@@ -267,6 +298,7 @@ export function createSync(bb: BbPluginApi, store: Store, getClient: () => Paper
     resetIdentity,
     refreshInbox: (manual = false) => run("inbox", { manual }),
     refreshTasks: (manual = false, discoverRoots = false) => run("tasks", { manual, discoverRoots }),
+    refreshRoutines: (manual = false) => run("routines", { manual }),
   };
 }
 

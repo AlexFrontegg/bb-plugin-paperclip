@@ -34,7 +34,18 @@ export type RequestView = {
   mix: StatusMix;
   liveThreadId: string | null;
 };
-export type PageView = { items: Item[]; requests: RequestView[] };
+export type TaskState = keyof StatusMix | "stuck";
+export type Owner = { key: string; label: string };
+export type TaskEntry = { task: TaskView; request: RequestView; owner: Owner; state: TaskState };
+export type GroupBy = "agent" | "status" | "request";
+export type TaskGroup = { key: string; label: string; entries: TaskEntry[]; mix: StatusMix; stuck: number };
+export type PageView = { items: Item[]; requests: RequestView[]; tasks: TaskEntry[] };
+
+export const TASK_STATES: TaskState[] = ["stuck", "working", "review", "blocked", "idle"];
+export const TASK_STATE_LABELS: Record<TaskState, string> = { stuck: "Stuck", working: "In progress", review: "In review", blocked: "Blocked", idle: "Not started" };
+const MIX_KEY_OF_STATUS: Record<string, keyof StatusMix> = { in_progress: "working", in_review: "review", blocked: "blocked", backlog: "idle", todo: "idle" };
+const UNASSIGNED: Owner = { key: "unassigned", label: "Unassigned" };
+const PERSON: Owner = { key: "person", label: "Assigned to a person" };
 
 const COLUMN_ORDER: ColumnId[] = ["yours", "stuck", "agents", "idle"];
 const STUCK_SOURCES = new Set(["blocker_attention", "failed_run", "recovery_action"]);
@@ -147,8 +158,54 @@ function requestTitle(dashboard: Dashboard, root: TaskView): string {
 }
 
 function statusMix(tasks: TaskView[]): StatusMix {
-  const count = (...statuses: string[]) => tasks.filter((task) => statuses.includes(task.status)).length;
-  return { working: count("in_progress"), review: count("in_review"), blocked: count("blocked"), idle: count("backlog", "todo") };
+  const mix: StatusMix = { working: 0, review: 0, blocked: 0, idle: 0 };
+  for (const task of tasks) {
+    const mixKey = MIX_KEY_OF_STATUS[task.status];
+    if (mixKey !== undefined) mix[mixKey] += 1;
+  }
+  return mix;
+}
+
+function ownerOf(task: TaskView, agentNames: Record<string, string>): Owner {
+  const agentId = task.assigneeAgentId ?? null;
+  if (agentId !== null) return { key: `agent:${agentId}`, label: agentNames[agentId] ?? "Unknown agent" };
+  return (task.assigneeUserId ?? null) === null ? UNASSIGNED : PERSON;
+}
+
+function stateOf(task: TaskView): TaskState {
+  return task.stuck === null ? (MIX_KEY_OF_STATUS[task.status] ?? "idle") : "stuck";
+}
+
+function groupKeyOf(entry: TaskEntry, groupBy: GroupBy): Pick<TaskGroup, "key" | "label"> {
+  if (groupBy === "agent") return entry.owner;
+  if (groupBy === "status") return { key: entry.state, label: TASK_STATE_LABELS[entry.state] };
+  return { key: entry.request.id, label: entry.request.title };
+}
+
+function groupOrder(groupBy: GroupBy): (left: TaskGroup, right: TaskGroup) => number {
+  if (groupBy === "status") return (left, right) => TASK_STATES.indexOf(left.key as TaskState) - TASK_STATES.indexOf(right.key as TaskState);
+  if (groupBy === "request") return () => 0;
+  const isAgent = (group: TaskGroup) => group.key.startsWith("agent:");
+  return (left, right) => Number(isAgent(right)) - Number(isAgent(left)) || right.entries.length - left.entries.length || left.label.localeCompare(right.label);
+}
+
+/** Groups tasks by agent, status or request, each group with its own status counts. */
+export function groupTasks(entries: TaskEntry[], groupBy: GroupBy): TaskGroup[] {
+  const buckets = new Map<string, { label: string; entries: TaskEntry[] }>();
+  for (const entry of entries) {
+    const { key, label } = groupKeyOf(entry, groupBy);
+    const bucket = buckets.get(key) ?? { label, entries: [] };
+    bucket.entries.push(entry);
+    buckets.set(key, bucket);
+  }
+  const groups = [...buckets].map(([key, { label, entries: grouped }]): TaskGroup => ({
+    key,
+    label,
+    entries: grouped,
+    mix: statusMix(grouped.map((entry) => entry.task)),
+    stuck: grouped.filter((entry) => entry.state === "stuck").length,
+  }));
+  return groups.sort(groupOrder(groupBy));
 }
 
 export function isWaitingOnYou(item: Item): boolean {
@@ -198,7 +255,9 @@ export function buildPageView(dashboard: Dashboard): PageView {
     };
   });
   requests.sort((left, right) => COLUMN_ORDER.indexOf(left.column) - COLUMN_ORDER.indexOf(right.column));
-  return { items, requests };
+  const agentNames = dashboard.tasks?.agentNames ?? {};
+  const tasks = requests.flatMap((request) => request.tasks.map((task): TaskEntry => ({ task, request, owner: ownerOf(task, agentNames), state: stateOf(task) })));
+  return { items, requests, tasks };
 }
 
 export function inboxIdsOf(items: Item[]): string[] {

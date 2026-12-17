@@ -13,7 +13,7 @@ export type DeliveryOutcome = "sent" | "unrouted" | "skipped";
 type AssignmentRow = { issue_id: string; thread_id: string | null; include_subtasks: number };
 type DeliveryRow = { id: number; kind: DeliveryKind; issue_id: string; payload: string; attempts: number };
 
-export type SourceName = "inbox" | "tasks";
+export type SourceName = "inbox" | "tasks" | "routines";
 
 export type SourceStatus = {
   source: SourceName;

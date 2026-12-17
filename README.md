@@ -5,18 +5,23 @@ which of your tasks are stuck, without leaving bb.
 
 ## What you get
 
-- A **Paperclip** page in the sidebar with three views:
+- A **Paperclip** page in the sidebar with these views:
   - **Inbox**: one list of questions, reviews and stuck tasks, newest first or by
     request, with the question itself as the title and its details next to it.
     Repeated access requests and questions about the same task share one row.
   - **Board**: one card per request you started, in the column of whoever has to
     move next: Your turn, Stuck, Agents on it, Not started.
+  - **Tasks**: every open task, grouped by agent, status or request, with
+    filters for one agent and one status.
+  - **Routines**: the routines you created or are responsible for, failing ones
+    first, each with its agent, triggers, next run and how its last run went, or
+    the task it is running now. Archived routines are left out.
   - **Threads**: which bb thread follows which tasks.
 - Short request names made from the Slack message. **Rename** changes a name in bb only.
 - A badge with the number of questions, reviews and stuck tasks; access requests
   are not counted.
-- A desktop or mobile notification when something new needs you or a task
-  becomes stuck. The first sync is silent.
+- A desktop or mobile notification when something new needs you, a task
+  becomes stuck, or a run of one of your routines fails. The first sync is silent.
 - Links to each task in Paperclip and to its Slack thread.
 - bb threads to work through your tasks with a local agent. Each task belongs to
   one thread at a time, and a thread can hold any number of tasks. A thread set
@@ -42,6 +47,7 @@ exactly what they will change in Paperclip or GitHub and wait for your OK.
 
 - Inbox: every 3 minutes.
 - Your task trees: every 15 minutes; new root tasks are discovered hourly.
+- Your routines: every 10 minutes.
 - When Paperclip is down, the page keeps the last good data and says how old it is.
 
 ## Setup

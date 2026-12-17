@@ -1,21 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { Dashboard, ThreadSummary, rpcContract } from "./server";
+import type { SourceStatus } from "./src/store";
 import { DASHBOARD_CHANGED } from "./src/events";
 import { Board } from "./src/ui/board";
 import { DetailPane } from "./src/ui/details";
+import { RoutineList } from "./src/ui/routines";
 import { InboxFilters, InboxList, type InboxFilter } from "./src/ui/inbox";
 import { EmptyState, Segmented, shortAge } from "./src/ui/shared";
 import { errorText, useDashboard, useSelection, useStoredChoice, type Discuss, type Target } from "./src/ui/state";
+import { TaskGroups } from "./src/ui/tasks";
 import { FindTasks, SelectionBar, Threads } from "./src/ui/threads";
 import { buildPageView, isWaitingOnYou } from "./src/view";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
-const VIEWS = ["inbox", "board", "threads"] as const;
+const VIEWS = ["inbox", "board", "tasks", "routines", "threads"] as const;
 type ViewId = (typeof VIEWS)[number];
-const VIEW_LABELS: Record<ViewId, string> = { inbox: "Inbox", board: "Board", threads: "Threads" };
+const VIEW_LABELS: Record<ViewId, string> = { inbox: "Inbox", board: "Board", tasks: "Tasks", routines: "Routines", threads: "Threads" };
+const SOURCE_LABELS: Record<SourceStatus["source"], string> = { inbox: "Inbox", tasks: "Task trees", routines: "Routines" };
 
 function FreshnessBanner({ dashboard }: { dashboard: Dashboard }) {
   const failing = dashboard.statuses.filter(
@@ -26,7 +30,7 @@ function FreshnessBanner({ dashboard }: { dashboard: Dashboard }) {
     <div role="alert" className="shrink-0 space-y-1 border-b border-destructive/40 px-4 py-2 text-xs">
       {failing.map((status) => (
         <div key={status.source}>
-          <span className="font-medium">{status.source === "inbox" ? "Inbox" : "Task trees"}</span>{" "}
+          <span className="font-medium">{SOURCE_LABELS[status.source]}</span>{" "}
           {status.lastSuccessAt === null ? "have not loaded yet" : `last updated ${shortAge(status.lastSuccessAt)} ago`}:{" "}
           <span className="text-muted-foreground">{status.lastError}</span>
         </div>
@@ -79,6 +83,7 @@ function PaperclipPage() {
   const renderContent = () => {
     if (dashboard === null || pageView === null) return <EmptyState>Loading…</EmptyState>;
     if (view === "threads") return <div className="min-h-0 flex-1 overflow-y-auto"><Threads dashboard={dashboard} /></div>;
+    if (view === "routines") return dashboard.configured ? <RoutineList dashboard={dashboard} /> : null;
     if (dashboard.inbox === null && dashboard.tasks === null) return dashboard.configured ? <EmptyState>Loading your Paperclip tasks…</EmptyState> : null;
     const nested = trail.length > 1;
     const details = (target: Target | null) => (
@@ -95,10 +100,10 @@ function PaperclipPage() {
         onSeparate={(pick) => openThread(rpc.call("move_tasks", { ...pick, includeSubtasks: true }))}
       />
     );
-    if (view === "board") {
+    if (view === "board" || view === "tasks") {
       return (
         <div className="relative flex min-h-0 flex-1 flex-col">
-          <Board view={pageView} selection={selection} onOpen={open} onShowInbox={showInbox} />
+          {view === "board" ? <Board view={pageView} selection={selection} onOpen={open} onShowInbox={showInbox} /> : <TaskGroups view={pageView} selection={selection} onOpen={open} />}
           {opened === null ? null : (
             <aside aria-label="Details" className="absolute inset-y-0 right-0 z-10 w-full overflow-y-auto border-border bg-background @3xl:w-[28rem] @3xl:border-l @3xl:shadow-lg">
               {details(opened)}
