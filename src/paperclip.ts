@@ -122,6 +122,55 @@ const attentionPageSchema = z.object({
 
 const sessionSchema = z.object({ user: z.object({ id: z.string() }).passthrough() }).passthrough();
 
+const agentListSchema = z.array(z.object({ id: z.string(), name: z.string() }).passthrough());
+
+const routineIssueSchema = z
+  .object({ id: z.string(), identifier: z.string().nullable().optional(), title: z.string(), status: z.string() })
+  .passthrough()
+  .nullable()
+  .optional();
+
+const routineListItemSchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    status: z.string(),
+    assigneeAgentId: z.string().nullable().optional(),
+    createdByUserId: z.string().nullable().optional(),
+    responsibleUserId: z.string().nullable().optional(),
+    lastTriggeredAt: z.string().nullable().optional(),
+    triggers: z
+      .array(
+        z
+          .object({
+            id: z.string(),
+            kind: z.string(),
+            label: z.string().nullable().optional(),
+            enabled: z.boolean(),
+            cronExpression: z.string().nullable().optional(),
+            timezone: z.string().nullable().optional(),
+            nextRunAt: z.string().nullable().optional(),
+          })
+          .passthrough(),
+      )
+      .default([]),
+    lastRun: z
+      .object({
+        id: z.string(),
+        status: z.string(),
+        triggeredAt: z.string(),
+        completedAt: z.string().nullable().optional(),
+        failureReason: z.string().nullable().optional(),
+        linkedIssue: routineIssueSchema,
+      })
+      .passthrough()
+      .nullable()
+      .optional(),
+    activeIssue: routineIssueSchema,
+  })
+  .passthrough();
+type RoutineListItem = z.infer<typeof routineListItemSchema>;
+
 /** The chain holds the task and its parents, closest first. */
 export type LinkedTask = { issueId: string; identifier: string; status: string; chain: string[] };
 
@@ -171,6 +220,56 @@ function toInboxEntry(item: AttentionItem): InboxEntry {
     activityAt: item.activityAt ?? item.createdAt,
     fingerprint: item.changeFingerprint ?? `${item.id}:${item.activityAt ?? item.createdAt}`,
     groupKey: item.obligationLeadId ?? item.id,
+  };
+}
+
+export type RoutineIssue = { identifier: string | null; title: string; status: string };
+export type RoutineTrigger = { kind: string; label: string | null; enabled: boolean; cronExpression: string | null; timezone: string | null; nextRunAt: string | null };
+export type RoutineRun = { id: string; status: string; triggeredAt: string; completedAt: string | null; failureReason: string | null; issue: RoutineIssue | null };
+
+export type RoutineEntry = {
+  id: string;
+  title: string;
+  status: string;
+  assigneeAgentId: string | null;
+  lastTriggeredAt: string | null;
+  triggers: RoutineTrigger[];
+  lastRun: RoutineRun | null;
+  activeIssue: RoutineIssue | null;
+};
+
+function toRoutineIssue(issue: z.infer<typeof routineIssueSchema>): RoutineIssue | null {
+  return issue === null || issue === undefined ? null : { identifier: issue.identifier ?? null, title: issue.title, status: issue.status };
+}
+
+function toRoutineEntry(item: RoutineListItem): RoutineEntry {
+  const lastRun = item.lastRun ?? null;
+  return {
+    id: item.id,
+    title: item.title,
+    status: item.status,
+    assigneeAgentId: item.assigneeAgentId ?? null,
+    lastTriggeredAt: item.lastTriggeredAt ?? null,
+    triggers: item.triggers.map((trigger) => ({
+      kind: trigger.kind,
+      label: trigger.label ?? null,
+      enabled: trigger.enabled,
+      cronExpression: trigger.cronExpression ?? null,
+      timezone: trigger.timezone ?? null,
+      nextRunAt: trigger.nextRunAt ?? null,
+    })),
+    lastRun:
+      lastRun === null
+        ? null
+        : {
+            id: lastRun.id,
+            status: lastRun.status,
+            triggeredAt: lastRun.triggeredAt,
+            completedAt: lastRun.completedAt ?? null,
+            failureReason: lastRun.failureReason ?? null,
+            issue: toRoutineIssue(lastRun.linkedIssue),
+          },
+    activeIssue: toRoutineIssue(item.activeIssue),
   };
 }
 
@@ -227,6 +326,21 @@ export function createPaperclipClient(connection: PaperclipConnection) {
     async currentUserId(signal?: AbortSignal): Promise<string> {
       const { body } = await getJson("/auth/get-session", signal);
       return sessionSchema.parse(body).user.id;
+    },
+
+    async agentNames(signal?: AbortSignal): Promise<Record<string, string>> {
+      const { body } = await getJson(`${companyPath}/agents`, signal);
+      return Object.fromEntries(agentListSchema.parse(body).map((agent) => [agent.id, agent.name]));
+    },
+
+    /** Routines the user created or is responsible for, archived ones left out. */
+    async routinesOf(userId: string, signal?: AbortSignal): Promise<RoutineEntry[]> {
+      const { body } = await getJson(`${companyPath}/routines`, signal);
+      return z
+        .array(routineListItemSchema)
+        .parse(body)
+        .filter((item) => item.status !== "archived" && (item.createdByUserId === userId || item.responsibleUserId === userId))
+        .map(toRoutineEntry);
     },
 
     async inbox(signal?: AbortSignal): Promise<InboxEntry[]> {

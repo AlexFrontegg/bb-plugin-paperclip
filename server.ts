@@ -1,11 +1,11 @@
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { createPaperclipClient, type InboxEntry, type PaperclipClient } from "./src/paperclip";
+import { createPaperclipClient, type InboxEntry, type PaperclipClient, type RoutineEntry } from "./src/paperclip";
 import { createLinkResolver } from "./src/links";
 import { createAncestry, type Route } from "./src/routing";
 import { openStore, type Assignment, type SourceStatus } from "./src/store";
 import { DASHBOARD_CHANGED } from "./src/events";
-import { createSync, type InboxSnapshot, type TaskView, type TasksSnapshot, type TrackedRoot } from "./src/sync";
+import { createSync, type InboxSnapshot, type RoutinesSnapshot, type TaskView, type TasksSnapshot, type TrackedRoot } from "./src/sync";
 import { createThreadDesk, OPERATING_RULES, type ThreadDeskConfig, type ThreadScope, type ThreadState } from "./src/threads";
 
 const THREAD_CANDIDATE_LIMIT = 50;
@@ -23,7 +23,8 @@ export type Dashboard = {
   configured: boolean;
   baseUrl: string;
   inbox: { savedAt: string; entries: InboxView[] } | null;
-  tasks: { savedAt: string; roots: TrackedRoot[] } | null;
+  tasks: { savedAt: string; roots: TrackedRoot[]; agentNames: Record<string, string> } | null;
+  routines: { savedAt: string; routines: RoutineEntry[] } | null;
   statuses: SourceStatus[];
   routes: Record<string, RouteView | null>;
   assignments: Assignment[];
@@ -180,11 +181,13 @@ export default async function plugin(bb: BbPluginApi) {
     sync.resetIdentity();
     void sync.refreshInbox(true);
     void sync.refreshTasks(true, true);
+    void sync.refreshRoutines(true);
   });
 
   async function readDashboard(): Promise<Dashboard> {
     const inbox = store.readSnapshot<InboxSnapshot>("inbox");
     const tasks = store.readSnapshot<TasksSnapshot>("tasks");
+    const routines = store.readSnapshot<RoutinesSnapshot>("routines");
     const rootByIssueId = new Map<string, TaskView>();
     const identifiers = new Map<string, string>();
     for (const tracked of tasks?.payload.roots ?? []) {
@@ -216,7 +219,8 @@ export default async function plugin(bb: BbPluginApi) {
       configured: client !== null,
       baseUrl,
       inbox: inbox === null ? null : { savedAt: inbox.savedAt, entries },
-      tasks: tasks === null ? null : { savedAt: tasks.savedAt, roots: tasks.payload.roots },
+      tasks: tasks === null ? null : { savedAt: tasks.savedAt, roots: tasks.payload.roots, agentNames: tasks.payload.agentNames ?? {} },
+      routines: routines === null ? null : { savedAt: routines.savedAt, routines: routines.payload.routines },
       statuses: store.statuses(),
       routes,
       assignments,
@@ -246,7 +250,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     dashboard_get: () => readDashboard(),
     refresh_now: async () => {
-      await Promise.all([sync.refreshInbox(true), sync.refreshTasks(true, true)]);
+      await Promise.all([sync.refreshInbox(true), sync.refreshTasks(true, true), sync.refreshRoutines(true)]);
       await desk.drain();
       return { ok: true as const };
     },
@@ -344,8 +348,10 @@ export default async function plugin(bb: BbPluginApi) {
   });
   bb.background.schedule("tasks", "*/15 * * * *", () => sync.refreshTasks());
   bb.background.schedule("discover-roots", "7 * * * *", () => sync.refreshTasks(false, true));
+  bb.background.schedule("routines", "*/10 * * * *", () => sync.refreshRoutines());
   bb.background.schedule("prune", "30 4 * * *", () => store.pruneInactive());
 
   void sync.refreshInbox(true);
   void sync.refreshTasks(true, true);
+  void sync.refreshRoutines(true);
 }

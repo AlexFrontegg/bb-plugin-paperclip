@@ -46,10 +46,28 @@ function attentionItem(id: string, fingerprint: string) {
   };
 }
 
+function routineItem(overrides: Record<string, unknown>) {
+  return {
+    id: "routine-1",
+    title: "Nightly triage",
+    status: "active",
+    assigneeAgentId: "agent-forge",
+    createdByUserId: ME,
+    responsibleUserId: null,
+    lastTriggeredAt: "2026-12-14T09:00:00.000Z",
+    triggers: [{ id: "trigger-1", kind: "schedule", label: null, enabled: true, cronExpression: "0 9 * * *", timezone: "UTC", nextRunAt: "2026-12-15T09:00:00.000Z", lastFiredAt: null, lastResult: null }],
+    lastRun: { id: "run-1", status: "completed", triggeredAt: "2026-12-14T09:00:00.000Z", completedAt: "2026-12-14T09:10:00.000Z", failureReason: null, linkedIssue: { id: "issue-7", identifier: "FRO-7", title: "Triage", status: "done" } },
+    activeIssue: null,
+    ...overrides,
+  };
+}
+
 type Row = ReturnType<typeof issueRow>;
 
 class FakePaperclip {
   inboxItems: unknown[] = [];
+  agents: unknown = [{ id: "agent-forge", name: "Forge", role: "engineer" }];
+  routines: unknown = [routineItem({})];
   chatRoots: Row[] = [issueRow({}), issueRow({ id: "root-other", identifier: "FRO-9", createdByUserId: "someone-else" })];
   descendants: Row[] = [issueRow({ id: "child-1", identifier: "FRO-2", parentId: "root-1", reviewAttention: { state: "stalled", reason: "Nobody owns the review" } })];
   /** Issues Paperclip has that are not open descendants of a root, such as closed parents. */
@@ -81,6 +99,8 @@ class FakePaperclip {
     const path = url.pathname.replace("/api", "");
     const query = url.searchParams;
     if (path === "/auth/get-session") return { body: { user: { id: ME } } };
+    if (path === `/companies/${COMPANY}/agents`) return { body: this.agents };
+    if (path === `/companies/${COMPANY}/routines`) return { body: this.routines };
     if (path === `/companies/${COMPANY}/attention`) return { body: { items: this.inboxItems, nextCursor: null } };
     if (path === `/companies/${COMPANY}/issues`) {
       const ids = query.get("ids")?.split(",");
@@ -191,6 +211,62 @@ describe("paperclip plugin", () => {
     expect(tasks.roots.map((tracked) => tracked.root.identifier)).toEqual(["FRO-1"]);
     expect(tasks.roots[0].slackUrl).toBe("https://app.slack.com/client/T/C/thread/1");
     expect(tasks.roots[0].descendants[0].stuck?.kind).toBe("review_stalled");
+    await harness.lifecycle.dispose();
+  });
+
+  it("keeps each task's assignee with the agent names, and the last names when the agent list fails", async () => {
+    paperclip.descendants = [issueRow({ id: "child-1", identifier: "FRO-2", parentId: "root-1", assigneeAgentId: "agent-forge" })];
+    const { dashboard, refresh, harness } = await startPlugin(paperclip);
+    const tasks = (await dashboard()).tasks!;
+    expect(tasks.roots[0].descendants[0]).toMatchObject({ assigneeAgentId: "agent-forge", assigneeUserId: null });
+    expect(tasks.agentNames).toEqual({ "agent-forge": "Forge" });
+
+    paperclip.agents = { error: "unexpected" };
+    await refresh();
+    expect((await dashboard()).tasks!.agentNames).toEqual({ "agent-forge": "Forge" });
+    await harness.lifecycle.dispose();
+  });
+
+  it("lists the routines you created or are responsible for, without archived ones", async () => {
+    paperclip.routines = [
+      routineItem({}),
+      routineItem({ id: "routine-owned", title: "Weekly report", createdByUserId: "someone-else", responsibleUserId: ME, lastRun: null }),
+      routineItem({ id: "routine-archived", status: "archived" }),
+      routineItem({ id: "routine-other", createdByUserId: "someone-else" }),
+    ];
+    const { dashboard, harness } = await startPlugin(paperclip);
+    const routines = (await dashboard()).routines!.routines;
+    expect(routines.map((routine) => routine.id)).toEqual(["routine-1", "routine-owned"]);
+    expect(routines[0]).toMatchObject({
+      assigneeAgentId: "agent-forge",
+      triggers: [{ kind: "schedule", cronExpression: "0 9 * * *", timezone: "UTC", nextRunAt: "2026-12-15T09:00:00.000Z" }],
+      lastRun: { status: "completed", issue: { identifier: "FRO-7" } },
+    });
+    expect(routines[1].lastRun).toBeNull();
+    await harness.lifecycle.dispose();
+  });
+
+  it("notifies once for each new failed run of a routine, but not on the first sync", async () => {
+    const failedRun = (id: string) => ({ id, status: "failed", triggeredAt: "2026-12-14T09:00:00.000Z", completedAt: null, failureReason: "Agent crashed", linkedIssue: null });
+    paperclip.routines = [routineItem({ lastRun: failedRun("run-1") })];
+    const { notifications, refresh, harness } = await startPlugin(paperclip);
+    expect(notifications).toEqual([]);
+
+    paperclip.routines = [routineItem({ lastRun: failedRun("run-2") })];
+    await refresh();
+    await refresh();
+    expect(notifications).toEqual([{ title: "Routine failed: Nightly triage", body: "Agent crashed" }]);
+    await harness.lifecycle.dispose();
+  });
+
+  it("keeps tasks and the last routines when the routine list fails", async () => {
+    const { dashboard, refresh, harness } = await startPlugin(paperclip);
+    paperclip.routines = { error: "unexpected" };
+    await refresh();
+    const current = await dashboard();
+    expect(current.tasks!.roots).toHaveLength(1);
+    expect(current.routines!.routines.map((routine) => routine.id)).toEqual(["routine-1"]);
+    expect(current.statuses.find((status) => status.source === "routines")?.lastError).toBeTruthy();
     await harness.lifecycle.dispose();
   });
 

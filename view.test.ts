@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Dashboard, InboxView } from "./server";
 import type { TaskView } from "./src/sync";
-import { buildPageView, entryText, mayBeOutdated, tidyRequestTitle } from "./src/view";
+import { buildPageView, entryText, groupTasks, mayBeOutdated, tidyRequestTitle } from "./src/view";
 
 function task(overrides: Partial<TaskView>): TaskView {
   return {
@@ -10,6 +10,8 @@ function task(overrides: Partial<TaskView>): TaskView {
     title: "Fleet health",
     status: "blocked",
     parentId: null,
+    assigneeAgentId: null,
+    assigneeUserId: null,
     lastActivityAt: "2026-12-14T10:00:00.000Z",
     stuck: null,
     covered: false,
@@ -49,12 +51,13 @@ function entry(id: string, overrides: Partial<InboxView>): InboxView {
   };
 }
 
-function dashboard(entries: InboxView[], trees: TaskView[][], names: Record<string, string> = {}): Dashboard {
+function dashboard(entries: InboxView[], trees: TaskView[][], names: Record<string, string> = {}, agentNames: Record<string, string> = {}): Dashboard {
   return {
     configured: true,
     baseUrl: "https://paperclip.test",
     inbox: { savedAt: "", entries },
-    tasks: { savedAt: "", roots: trees.map(([root, ...descendants]) => ({ root, descendants, slackUrl: null })) },
+    tasks: { savedAt: "", roots: trees.map(([root, ...descendants]) => ({ root, descendants, slackUrl: null })), agentNames },
+    routines: null,
     statuses: [],
     routes: {},
     assignments: [],
@@ -145,5 +148,41 @@ describe("page view", () => {
   it("uses the name you gave a request", () => {
     const { requests } = buildPageView(dashboard([], [[task({})]], { root: "My fleet" }));
     expect(requests[0]).toMatchObject({ title: "My fleet", originalTitle: "Fleet health" });
+  });
+});
+
+describe("tasks by agent", () => {
+  const stuckReason = { kind: "blocker_needs_attention", text: "Blocked" };
+  const trees = [
+    [
+      task({ id: "root", status: "in_progress", assigneeAgentId: "forge" }),
+      task({ id: "a", parentId: "root", status: "in_review", assigneeAgentId: "forge" }),
+      task({ id: "b", parentId: "root", status: "todo", assigneeAgentId: "skynet" }),
+      task({ id: "c", parentId: "root", status: "blocked", assigneeAgentId: "gone", stuck: stuckReason }),
+      task({ id: "d", parentId: "root", status: "backlog", assigneeUserId: "user-me" }),
+      task({ id: "e", parentId: "root", status: "todo" }),
+    ],
+  ];
+  const { tasks } = buildPageView(dashboard([], trees, {}, { forge: "Forge", skynet: "SKynet" }));
+
+  it("groups tasks by agent with each agent's status counts, people and unassigned last", () => {
+    const groups = groupTasks(tasks, "agent");
+    expect(groups.map((group) => [group.label, group.entries.length, group.stuck])).toEqual([
+      ["Forge", 2, 0],
+      ["SKynet", 1, 0],
+      ["Unknown agent", 1, 1],
+      ["Assigned to a person", 1, 0],
+      ["Unassigned", 1, 0],
+    ]);
+    expect(groups[0].mix).toEqual({ working: 1, review: 1, blocked: 0, idle: 0 });
+  });
+
+  it("groups tasks by status with stuck tasks first", () => {
+    expect(groupTasks(tasks, "status").map((group) => [group.label, group.entries.map((entry) => entry.task.id)])).toEqual([
+      ["Stuck", ["c"]],
+      ["In progress", ["root"]],
+      ["In review", ["a"]],
+      ["Not started", ["b", "d", "e"]],
+    ]);
   });
 });
